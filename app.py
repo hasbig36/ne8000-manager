@@ -925,6 +925,28 @@ def traffic():
     return jsonify(router().traffic(names, float(request.args.get("since", 0))))
 
 
+@app.get("/api/qos/rates")
+def qos_rates():
+    """Current rate of the interfaces that have a rate limit or QoS profile, so the Queues page can
+    show each customer's use against their own plan. Rates come from SNMP counters (or the demo)
+    that are already polled; over SSH only, nothing extra is asked of the router and the page
+    falls back to the port utilisation."""
+    r = router()
+    names = sorted({safe_name(n, "interface") for n in request.args.get("names", "").split(",") if n})[:400]
+    if r.demo:
+        series = r.traffic(names)
+    elif getattr(r, "rates_all", False):
+        series = {n: r.series("bps:" + n) for n in names}
+    else:
+        return jsonify(rates=False, ifs={})
+    out = {}
+    for n in names:
+        pts = series.get(n) or []
+        if pts:
+            out[n] = {"rx": pts[-1][1], "tx": pts[-1][2]}
+    return jsonify(rates=True, ifs=out)
+
+
 @app.get("/api/queues")
 def queues():
     return jsonify(router().queue_stats(safe_name(request.args["name"], "interface")))
