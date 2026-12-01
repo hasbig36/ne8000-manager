@@ -1963,6 +1963,8 @@ async function billAcct(demo) {
       <label>NAS IP</label><input id="aNas" value="${esc(cfg.nas_ip)}" placeholder="this server's IP, as entered in Splynx">
       <label>NAS identifier</label><input id="aId" value="${esc(cfg.nas_identifier)}">
       <label>Update every (s)</label><input id="aInt" type="number" value="${cfg.interim}">
+      <label>New session every (s)</label><input id="aRot" type="number" value="${cfg.rotate}">
+      <div class="help">Splynx adds a row to the customer's Statistics only when a session ends, so each session is closed and reopened on this schedule (like a PPPoE session timeout): 3600 = every hour on the hour, 86400 = daily at midnight, 0 = never.</div>
     </div><div class="err" id="aErr"></div><div class="actions"><button class="btn" id="aPrev">Show packets</button><button class="btn primary" id="aSave" ${admin ? '' : 'disabled title="Admins only"'}>Save</button></div></div>
     <div><div class="muted" style="margin-bottom:6px">${a.sessions.length} customer${a.sessions.length === 1 ? '' : 's'} ${cfg.mode === 'on' ? 'online in Splynx' : cfg.mode === 'dry-run' ? 'would be online' : 'tracked'}</div><div id="aS"></div></div></div>
     <h3 style="margin-top:14px">Accounting log</h3><div id="aL"></div>`;
@@ -1977,7 +1979,7 @@ async function billAcct(demo) {
   $('#aSave').onclick = async () => {
     $('#aErr').textContent = '';
     if (mode === 'on' && cfg.mode !== 'on' && !confirm('Start reporting customers to Splynx? They will show as Online there and their traffic will be counted.')) return;
-    try { await post('/api/splynx-acct/config', { mode, server: $('#aSrv').value.trim(), port: $('#aPort').value, secret: $('#aSec').value, nas_ip: $('#aNas').value.trim(), nas_identifier: $('#aId').value.trim(), interim: $('#aInt').value });
+    try { await post('/api/splynx-acct/config', { mode, server: $('#aSrv').value.trim(), port: $('#aPort').value, secret: $('#aSec').value, nas_ip: $('#aNas').value.trim(), nas_identifier: $('#aId').value.trim(), interim: $('#aInt').value, rotate: $('#aRot').value });
       toast('Splynx accounting saved'); billAcct(demo); } catch (e) { $('#aErr').textContent = e.message; } };
   $('#aRun').onclick = async () => { try { const r = await post('/api/splynx-acct/run', {}); toast(r.done.length ? r.done.map(d => d[0]).join(', ') : 'Nothing to send'); billAcct(demo); } catch (e) { toast(e.message, true); } };
   $('#aPrev').onclick = async () => { const p = await api('/api/splynx-acct/preview'); const m = $('#modal');

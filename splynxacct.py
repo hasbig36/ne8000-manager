@@ -22,7 +22,7 @@ import threading
 import time
 
 DEFAULT = {"mode": "off", "server": "", "port": 1813, "secret": "", "nas_ip": "", "nas_identifier": "ne8000-manager",
-           "interim": 300}
+           "interim": 300, "rotate": 3600}
 MODES = ("off", "dry-run", "on")
 TICK = 30
 
@@ -31,7 +31,7 @@ USER_NAME, NAS_IP, FRAMED_IP, CALLING_ID, NAS_ID = 1, 4, 8, 31, 32
 STATUS, DELAY, IN_OCT, OUT_OCT, SESSION_ID, SESSION_TIME, TERM_CAUSE = 40, 41, 42, 43, 44, 46, 49
 IN_GIGA, OUT_GIGA, EVENT_TS, NAS_PORT_TYPE, NAS_PORT_ID = 52, 53, 55, 61, 87
 START, STOP, INTERIM = 1, 2, 3
-CAUSE = {"down": 2, "blocked": 6, "unmatched": 6, "disabled": 6}     # lost carrier / admin reset
+CAUSE = {"down": 2, "blocked": 6, "unmatched": 6, "disabled": 6, "rotate": 5}     # 5 = session timeout     # lost carrier / admin reset
 
 
 class AcctError(Exception):
@@ -164,9 +164,11 @@ class Accounting:
             cfg["nas_ip"] = ip
         if "nas_identifier" in data:
             cfg["nas_identifier"] = str(data["nas_identifier"]).strip()[:64]
-        for k, lo, hi in (("port", 1, 65535), ("interim", 60, 3600)):
+        for k, lo, hi in (("port", 1, 65535), ("interim", 60, 3600), ("rotate", 0, 86400)):
             if k in data and str(data[k]).strip():
                 cfg[k] = max(lo, min(hi, int(data[k])))
+        if cfg["rotate"] and cfg["rotate"] < 900:
+            cfg["rotate"] = 900
         if data.get("secret"):
             cfg["secret"] = str(data["secret"])
         if cfg["mode"] == "on" and not (cfg["server"] and cfg["secret"] and cfg["nas_ip"]):
@@ -214,6 +216,11 @@ class Accounting:
                 tx += x * dt / 8
             prev_t = t2
         return int(rx), int(tx)
+
+    @staticmethod
+    def _slot(t, every):
+        """Which period a time falls in, on clock boundaries (on the hour; daily at local midnight)."""
+        return int((t + time.localtime(t).tm_gmtoff) // every)
 
     def _peers(self):
         """interface -> the other end of its /30 or /31 (the customer's address on a point-to-point link)."""
@@ -326,6 +333,10 @@ class Accounting:
                         peers = self._peers()
                     if peers.get(s["interface"]):
                         cause = "readdress"
+                if not cause and cfg.get("rotate") and self._slot(now, cfg["rotate"]) != self._slot(s["start"], cfg["rotate"]):
+                    # Splynx writes a Statistics row only when a session ends: close and reopen
+                    # regularly, as a PPPoE session timeout would, so the traffic shows there
+                    cause = "rotate"
                 if cause:
                     ok, _ = self._send(cfg, STOP, s, now, cause)
                     if ok or now - s.get("stop_tries_since", now) > 3600:
