@@ -199,6 +199,7 @@ class BillingEngine:
         self.stop = threading.Event()
         self.last = {"time": None, "rows": [], "planned": [], "error": "", "counts": {}}
         self.thread = None
+        self.acct = None          # splynxacct.Accounting, set by the app
 
     # config & state
     def config(self):
@@ -239,7 +240,7 @@ class BillingEngine:
         return out
 
     @staticmethod
-    def customer_networks(services):
+    def customer_networks(services, with_service=False):
         nets = []
         for s in services:
             if s.get("status") in ("hidden",):
@@ -248,7 +249,8 @@ class BillingEngine:
                 for part in re.split(r"[,\s]+", s.get(field) or ""):
                     if part:
                         try:
-                            nets.append(ipaddress.ip_network(part, strict=False))
+                            n = ipaddress.ip_network(part, strict=False)
+                            nets.append((n, s) if with_service else n)
                         except ValueError:
                             pass
         return nets
@@ -266,21 +268,23 @@ class BillingEngine:
         for c in customers:
             cid = int(c["id"])
             svcs = by_cust.get(cid, [])
-            nets = self.customer_networks(svcs)
-            iface, how = None, ""
+            snets = self.customer_networks(svcs, with_service=True)
+            nets = [n for n, _ in snets]
+            iface, how, used = None, "", None
             manual = cfg.get("manual", {}).get(str(cid))
             if manual is not None:
                 iface, how = (manual or None), ("manual" if manual else "excluded")
             if not iface and how != "excluded":
                 best = None
                 for name, ipif in ifnets:
-                    for n in nets:
+                    for n, sv in snets:
                         # Splynx sometimes holds the router side of a /30 or /31 (the port's own address): that counts too
                         if n.version == 4 and n.subnet_of(ipif.network):
                             if best is None or ipif.network.prefixlen > best[1].network.prefixlen:
-                                best = (name, ipif, n.num_addresses == 1 and n.network_address == ipif.ip)
+                                best = (name, ipif, n.num_addresses == 1 and n.network_address == ipif.ip, sv, n)
                 if best:
                     iface, how = best[0], (f"IP is the port address {best[1].ip}" if best[2] else f"IP in {best[1].network}")
+                    used = (best[3], best[4])
             if not iface and how != "excluded" and cfg.get("match_description", True):
                 tokens = {str(cid), str(c.get("login") or "")} - {""}
                 for name, d in descs.items():
@@ -294,6 +298,15 @@ class BillingEngine:
                 "ips": ", ".join(str(n.network_address) if n.num_addresses == 1 else str(n) for n in nets),
                 "interface": iface, "match": how,
             })
+            # for Splynx accounting (splynxacct): the internet service's login and its IP
+            live = [sv for sv in svcs if sv.get("status") not in ("hidden", "stopped", "disabled")]
+            sv = used[0] if used else (live[0] if live else None)
+            ip = ""
+            if used and used[1].version == 4:
+                ip = str(used[1].network_address)
+            elif sv:
+                ip = next((str(n.network_address) for n, x in snets if x is sv and n.version == 4), "")
+            rows[-1].update(acct_login=str((sv or {}).get("login") or ""), acct_service=(sv or {}).get("id"), acct_ip=ip)
         return rows
 
     def plan(self, rows, interfaces, cfg, st):
@@ -391,6 +404,8 @@ class BillingEngine:
         self.stop.clear()
         self.thread = threading.Thread(target=self._loop, daemon=True)
         self.thread.start()
+        if getattr(self, "acct", None):
+            self.acct.start()
 
     def _loop(self):
         while not self.stop.is_set():
@@ -404,6 +419,8 @@ class BillingEngine:
 
     def close(self):
         self.stop.set()
+        if getattr(self, "acct", None):
+            self.acct.close()
 
 
 def public_config(cfg):
@@ -424,7 +441,7 @@ def demo_source():
                 "partner_id": partner, "location_id": location}
 
     def svc(cid, plan, ip="", route="", router=27, status="active"):
-        return {"customer_id": cid, "description": plan, "ipv4": ip, "ipv4_route": route, "router_id": router, "status": status}
+        return {"id": cid - 550000, "login": f"res{cid}", "customer_id": cid, "description": plan, "ipv4": ip, "ipv4_route": route, "router_id": router, "status": status}
 
     customers = [
         cust(552901, "AlphaNet Solutions", "active"), cust(552902, "BetaLink WiFi", "blocked"),

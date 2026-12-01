@@ -24,6 +24,7 @@ import actions
 import auth
 import backups
 import billing
+import splynxacct
 import changes
 import adopt
 import health
@@ -160,7 +161,7 @@ VIEWER_POST = {"audit_view", "connect", "connect_ssh", "disconnect", "cli", "run
 ADMIN_ONLY = {"alerts_channel_add", "alerts_channel_delete", "alerts_test", "alerts_rules", "alerts_settings", "alerts_check_save", "alerts_check_delete",
               "users_list", "users_add", "users_update", "users_delete", "audit_log", "routers_add", "routers_update", "routers_delete",
               "routers_test_snmp", "adopt_discover", "adopt_scan", "adopt_build", "adopt_apply", "adopt_identify",
-              "olt_snapshot", "oltm_settings_save", "oltm_test"}
+              "olt_snapshot", "oltm_settings_save", "oltm_test", "splynx_acct_save"}
 
 
 def current_user():
@@ -255,7 +256,7 @@ def audit_view():
 
 
 VALUE_FILES_MAX = 512 * 1024      # settings files compared before and after a change (bigger stores are skipped)
-VALUE_SKIP = {"alerts_state.json", "billing_state.json", "audit.log", "oltm_history.json"}
+VALUE_SKIP = {"alerts_state.json", "billing_state.json", "audit.log", "oltm_history.json", "splynx_acct_state.json"}
 
 
 def _settings_snapshot():
@@ -843,6 +844,7 @@ def connect():
     else:
         r.billing = billing.BillingEngine(r, config_file=os.path.join(DATA_DIR, "billing.json"),
                                           state_file=os.path.join(DATA_DIR, "billing_state.json"))
+    r.billing.acct = splynxacct.Accounting(r.billing, tmp if r.demo else DATA_DIR)
     if not r.demo and (saved or {}).get("kind") in ("switch", "olt"):
         r.kind = saved["kind"]
     session["sid"] = uuid.uuid4().hex
@@ -1874,6 +1876,38 @@ def billing_config():
     eng.save_config(cfg)
     AUDIT.log(me(), "billing_settings", mode=cfg["mode"])
     return jsonify(config=billing.public_config(cfg))
+
+
+@app.errorhandler(splynxacct.AcctError)
+def acct_error(exc):
+    return jsonify(error=str(exc)), 400
+
+
+@app.get("/api/splynx-acct")
+def splynx_acct():
+    return jsonify(router().billing.acct.status())
+
+
+@app.post("/api/splynx-acct/config")
+def splynx_acct_save():
+    data = request.get_json(force=True)
+    cfg = router().billing.acct.save_config(data)
+    AUDIT.log(me(), "splynx_acct_settings", mode=cfg["mode"], server=cfg["server"])
+    return jsonify(config=cfg)
+
+
+@app.post("/api/splynx-acct/run")
+def splynx_acct_run():
+    """Run one accounting pass now (after a billing check, so the match is fresh)."""
+    a = router().billing.acct
+    if not (router().billing.last or {}).get("rows"):
+        router().billing.sync(apply=False)
+    return jsonify(done=a.tick(), **a.status())
+
+
+@app.get("/api/splynx-acct/preview")
+def splynx_acct_preview():
+    return jsonify(packets=router().billing.acct.preview())
 
 
 @app.get("/api/billing/meta")

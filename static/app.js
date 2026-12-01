@@ -1885,9 +1885,10 @@ PAGES.billing = async c => {
       ['Blocked in Splynx', n.blocked ?? '-', (cfg.block_statuses || []).join(' / ')], ['Ports shut by billing', Object.keys(b.shut_by_billing).length, 'only these are re-enabled']]
       .map(([l, v, s]) => `<div class="tile"><div class="l">${l}</div><div class="v">${v}</div><div class="s">${esc(s)}</div></div>`).join('')}</div>
     <div class="card"><h3>Customers and their router ports</h3><div id="bT"></div></div>
-    <div class="grid g2"><div class="card"><h3>Settings</h3><div id="bS"></div></div><div class="card"><h3>Activity log</h3><div id="bL"></div></div></div>`;
+    <div class="grid g2"><div class="card"><h3>Settings</h3><div id="bS"></div></div><div class="card"><h3>Activity log</h3><div id="bL"></div></div></div>
+    <div class="card" id="bA"><h3>Online status and traffic in Splynx</h3><div class="muted">Loading…</div></div>`;
   $('#bDry').onclick = () => billSync(false); $('#bApply').onclick = () => billSync(true);
-  billUsage();
+  billUsage(); billAcct(b.demo);
   const rows = last.rows || [];
   table($('#bT'), [
     { t: 'ID', k: 'id', num: true }, { t: 'Customer', k: 'name', f: r => `<b>${esc(r.name)}</b>` },
@@ -1940,6 +1941,48 @@ async function billUsage() {
     el.innerHTML = `↓ <b>${Fmt.bps(p.tx_bps)}</b> ↑ ${Fmt.bps(p.rx_bps)}${pct}` +
       (p.window ? ` <span class="faint" title="peak ↓ ${Fmt.bps(p.tx_peak)} ↑ ${Fmt.bps(p.rx_peak)}">· last ${Math.max(1, Math.round(p.window / 60))} min ↓ ${Fmt.bytes(p.tx_bytes)} ↑ ${Fmt.bytes(p.rx_bytes)}</span>` : '');
   });
+}
+/* Splynx accounting: the app reports each matched static customer to Splynx's RADIUS server like a router
+   would (Start / Interim-Update / Stop), so Splynx shows them Online with their traffic. */
+async function billAcct(demo) {
+  const el = $('#bA'); if (!el) return;
+  let a; try { a = await api('/api/splynx-acct'); } catch (e) { el.innerHTML = `<h3>Online status and traffic in Splynx</h3><div class="err">${esc(e.message)}</div>`; return; }
+  const cfg = a.config, admin = !!(ME && ME.role === 'admin');
+  const modeTxt = { off: 'Off', 'dry-run': 'Dry run: works out what it would send, sends nothing', on: 'On: reporting to Splynx' }[cfg.mode];
+  el.innerHTML = `<h3>Online status and traffic in Splynx <span class="pill ${cfg.mode === 'on' ? 'p-ok' : cfg.mode === 'dry-run' ? 'p-warn' : ''}">${esc(cfg.mode)}</span><span class="sp"></span><button class="btn sm" id="aRun">Run now</button></h3>
+    <div class="help" style="margin:0 0 10px">Customers on fixed links never log in through RADIUS, so Splynx shows them Active but not Online and has no traffic for them.
+    This reports each matched customer to Splynx the way a router does: <b>Start</b> when their port is up, <b>Interim-Update</b> with the bytes used, <b>Stop</b> when the port goes down or billing blocks them. Nothing is sent to the router.
+    In Splynx, add this server as a router (Networking › Routers) with accounting <b>RADIUS</b>, its IP as NAS IP and a RADIUS secret, then enter the same values here. Each customer's Splynx internet service login is used as the user name.</div>
+    ${a.error ? `<div class="banner">${esc(a.error)}</div>` : ''}
+    <div class="grid g2"><div><div class="form">
+      <label>Mode</label><div class="seg" id="aMode">${[['off', 'Off'], ['dry-run', 'Dry run'], ['on', 'On']].map(([k, l]) => `<button data-m="${k}" class="${cfg.mode === k ? 'on' : ''}">${l}</button>`).join('')}</div>
+      <div class="help">${esc(modeTxt)}</div>
+      <label>Splynx RADIUS server</label><input id="aSrv" value="${esc(cfg.server)}" placeholder="Splynx server IP or host name">
+      <label>Accounting port</label><input id="aPort" type="number" value="${cfg.port}">
+      <label>RADIUS secret</label><input id="aSec" type="password" placeholder="${cfg.secret_set ? 'saved (leave empty to keep)' : 'the secret of this router in Splynx'}">
+      <label>NAS IP</label><input id="aNas" value="${esc(cfg.nas_ip)}" placeholder="this server's IP, as entered in Splynx">
+      <label>NAS identifier</label><input id="aId" value="${esc(cfg.nas_identifier)}">
+      <label>Update every (s)</label><input id="aInt" type="number" value="${cfg.interim}">
+    </div><div class="err" id="aErr"></div><div class="actions"><button class="btn" id="aPrev">Show packets</button><button class="btn primary" id="aSave" ${admin ? '' : 'disabled title="Admins only"'}>Save</button></div></div>
+    <div><div class="muted" style="margin-bottom:6px">${a.sessions.length} customer${a.sessions.length === 1 ? '' : 's'} ${cfg.mode === 'on' ? 'online in Splynx' : cfg.mode === 'dry-run' ? 'would be online' : 'tracked'}</div><div id="aS"></div></div></div>
+    <h3 style="margin-top:14px">Accounting log</h3><div id="aL"></div>`;
+  table($('#aS'), [{ t: 'Customer', k: 'name', f: x => `<b>${esc(x.name)}</b> <span class="faint">${x.customer}</span>` }, { t: 'Login', k: 'login', cls: 'mono' }, { t: 'Port', k: 'interface' },
+    { t: 'Online for', k: 'duration', num: true, f: x => x.duration >= 86400 ? Math.floor(x.duration / 86400) + 'd ' + Math.floor(x.duration % 86400 / 3600) + 'h' : x.duration >= 3600 ? Math.floor(x.duration / 3600) + 'h ' + Math.floor(x.duration % 3600 / 60) + 'm' : Math.round(x.duration / 60) + ' min' },
+    { t: '↓ Download', k: 'out', num: true, f: x => Fmt.bytes(x.out) }, { t: '↑ Upload', k: 'in', num: true, f: x => Fmt.bytes(x.in) }], a.sessions, { empty: cfg.mode === 'off' ? 'Off' : 'No sessions yet (needs billing matches with a Splynx service login)' });
+  table($('#aL'), [{ t: 'Time', k: 'time', f: x => Fmt.time(x.time) }, { t: 'Sent', k: 'type', f: x => `<b>${esc(x.type)}</b>` }, { t: 'Customer', k: 'name' }, { t: 'Login', k: 'login', cls: 'mono' }, { t: 'Port', k: 'interface' },
+    { t: 'Bytes ↓ / ↑', k: 'out', num: true, f: x => x.type === 'Start' ? '' : `${Fmt.bytes(x.out)} / ${Fmt.bytes(x.in)}` }, { t: 'Why', k: 'reason' },
+    { t: 'Result', k: 'result', f: x => `<span class="pill ${x.result === 'ok' ? 'p-ok' : x.result.startsWith('failed') ? 'p-bad' : 'p-warn'}">${esc(x.result)}</span>` }], a.log, { filter: false, empty: 'Nothing sent yet' });
+  let mode = cfg.mode;
+  $('#aMode').onclick = e => { if (e.target.dataset.m) { mode = e.target.dataset.m; $('#aMode').querySelectorAll('button').forEach(x => x.classList.toggle('on', x.dataset.m === mode)); } };
+  $('#aSave').onclick = async () => {
+    $('#aErr').textContent = '';
+    if (mode === 'on' && cfg.mode !== 'on' && !confirm('Start reporting customers to Splynx? They will show as Online there and their traffic will be counted.')) return;
+    try { await post('/api/splynx-acct/config', { mode, server: $('#aSrv').value.trim(), port: $('#aPort').value, secret: $('#aSec').value, nas_ip: $('#aNas').value.trim(), nas_identifier: $('#aId').value.trim(), interim: $('#aInt').value });
+      toast('Splynx accounting saved'); billAcct(demo); } catch (e) { $('#aErr').textContent = e.message; } };
+  $('#aRun').onclick = async () => { try { const r = await post('/api/splynx-acct/run', {}); toast(r.done.length ? r.done.map(d => d[0]).join(', ') : 'Nothing to send'); billAcct(demo); } catch (e) { toast(e.message, true); } };
+  $('#aPrev').onclick = async () => { const p = await api('/api/splynx-acct/preview'); const m = $('#modal');
+    m.innerHTML = `<h2>Next update to Splynx</h2><p class="muted">What an Interim-Update for each open session would contain now. Nothing is sent.</p><pre style="max-height:60vh;overflow:auto">${esc(p.packets.length ? p.packets.map(x => Object.entries(x).map(([k, v]) => k + ' = ' + v).join('\n')).join('\n\n') : 'No open sessions.')}</pre><div class="actions"><button class="btn" onclick="closeModal()">Close</button></div>`;
+    $('#modalBg').classList.remove('hidden'); };
 }
 async function billSync(apply, quiet) {
   if (apply && !quiet && !confirm('Apply now: shut ports of blocked customers and re-enable ports of customers who paid?')) return;
