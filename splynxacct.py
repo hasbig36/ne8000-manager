@@ -215,6 +215,21 @@ class Accounting:
             prev_t = t2
         return int(rx), int(tx)
 
+    def _peers(self):
+        """interface -> the other end of its /30 or /31 (the customer's address on a point-to-point link)."""
+        out = {}
+        try:
+            nets = self.engine.interface_networks()
+        except Exception:
+            return out
+        for name, ipif in nets:
+            if name in out or ipif.version != 4 or ipif.network.prefixlen not in (30, 31):
+                continue
+            hosts = [h for h in (ipif.network if ipif.network.prefixlen == 31 else ipif.network.hosts()) if h != ipif.ip]
+            if hosts:
+                out[name] = str(hosts[0])
+        return out
+
     def _send(self, cfg, kind, s, now, cause=None):
         self.ident = (self.ident + 1) % 256
         attrs = [(STATUS, kind), (USER_NAME, s["login"]), (SESSION_ID, s["sid"]), (NAS_ID, cfg["nas_identifier"] or "ne8000-manager"),
@@ -289,7 +304,7 @@ class Accounting:
                     continue
                 up = i.get("phy") == "up" and not i.get("admin_down") and r.get("status") not in blocked
                 want[str(r["id"])] = (r, i, up)
-            done = []
+            done, peers = [], None
             for cid, s in list(self.sessions.items()):     # count the traffic since the last pass
                 i_, o_ = self._bytes_since(s["interface"], s["counted"], now)
                 s["in"] += i_
@@ -305,6 +320,12 @@ class Accounting:
                     cause = "down"
                 elif w[1]["name"] != s["interface"] or w[0]["acct_login"] != s["login"]:
                     cause = "unmatched"
+                elif not s.get("ip") and not w[0].get("acct_ip"):
+                    # opened without an address (Splynx ignores those): restart it with the port's peer address
+                    if peers is None:
+                        peers = self._peers()
+                    if peers.get(s["interface"]):
+                        cause = "readdress"
                 if cause:
                     ok, _ = self._send(cfg, STOP, s, now, cause)
                     if ok or now - s.get("stop_tries_since", now) > 3600:
@@ -318,7 +339,12 @@ class Accounting:
                     done.append(("interim", cid))
             for cid, (r, i, up) in want.items():
                 if up and cid not in self.sessions:
-                    s = {"customer": int(cid), "name": r.get("name", ""), "login": r["acct_login"], "ip": r.get("acct_ip", ""),
+                    ip = r.get("acct_ip", "")
+                    if not ip:        # no IP on the Splynx service: the customer's side of the port's link
+                        if peers is None:
+                            peers = self._peers()
+                        ip = peers.get(i["name"], "")
+                    s = {"customer": int(cid), "name": r.get("name", ""), "login": r["acct_login"], "ip": ip,
                          "interface": i["name"], "sid": f"ne8k-{cid}-{int(now):x}", "start": now, "last": now, "counted": now,
                          "in": 0, "out": 0, "mode": cfg["mode"]}
                     ok, _ = self._send(cfg, START, s, now)
