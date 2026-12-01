@@ -1899,10 +1899,12 @@ def splynx_acct_save():
 @app.post("/api/splynx-acct/run")
 def splynx_acct_run():
     """Run one accounting pass now (after a billing check, so the match is fresh)."""
-    a = router().billing.acct
-    if not (router().billing.last or {}).get("rows"):
-        router().billing.sync(apply=False)
-    return jsonify(done=a.tick(), **a.status())
+    r = router()
+    # use the connection that runs the billing loop: its match and traffic samples are the live ones
+    eng = next((x.billing for x in [r] + same_router(r) if x.billing.thread and x.billing.thread.is_alive() and not x.billing.stop.is_set()), r.billing)
+    if not (eng.last or {}).get("rows"):
+        eng.sync(apply=False)
+    return jsonify(done=eng.acct.tick(), **eng.acct.status())
 
 
 @app.get("/api/splynx-acct/preview")

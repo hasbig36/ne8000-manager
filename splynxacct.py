@@ -128,9 +128,8 @@ class Accounting:
         self.lock = threading.Lock()
         self.stop_ev = threading.Event()
         self.thread = None
-        st = _load(self.state_file)
-        self.sessions = st.get("sessions", {})     # customer id -> session
-        self.log = st.get("log", [])
+        self.sessions, self.log = {}, []           # customer id -> session; kept in the state file
+        self._reload()
         self.last_error = ""
         self.ident = 0
         self.ppp = (0, set())         # (when read, customer ids online in Splynx through a real login)
@@ -174,6 +173,7 @@ class Accounting:
             raise AcctError("To send to Splynx, fill in the server, the RADIUS secret and this server's NAS IP.")
         old = self.config()
         with self.lock:
+            self._reload()
             if old["mode"] != cfg["mode"]:
                 # leaving "on": close the sessions Splynx knows about; sessions from a dry run were never sent
                 if old["mode"] == "on":
@@ -184,6 +184,12 @@ class Accounting:
                 self._save_state()
             _save(self.cfg_file, {"cfg": cfg})
         return self.public()
+
+    def _reload(self):
+        """The state file is the truth: every browser session has its own Accounting object, but only
+        one runs the loop, and a mode change may come through any of them."""
+        st = _load(self.state_file)
+        self.sessions, self.log = st.get("sessions", {}), st.get("log", [])
 
     def _save_state(self):
         self.log = self.log[-300:]
@@ -258,6 +264,11 @@ class Accounting:
         if cfg["mode"] == "off":
             return []
         with self.lock:
+            self._reload()
+            # sessions opened in another mode (a dry run) were never sent: start afresh
+            stale = [cid for cid, x in self.sessions.items() if x.get("mode", "dry-run") != cfg["mode"]]
+            for cid in stale:
+                self.sessions.pop(cid)
             now = self.clock()
             rows = (self.engine.last or {}).get("rows") or []
             blocked = set(self.engine.config().get("block_statuses") or ["blocked", "disabled"])
@@ -309,12 +320,12 @@ class Accounting:
                 if up and cid not in self.sessions:
                     s = {"customer": int(cid), "name": r.get("name", ""), "login": r["acct_login"], "ip": r.get("acct_ip", ""),
                          "interface": i["name"], "sid": f"ne8k-{cid}-{int(now):x}", "start": now, "last": now, "counted": now,
-                         "in": 0, "out": 0}
+                         "in": 0, "out": 0, "mode": cfg["mode"]}
                     ok, _ = self._send(cfg, START, s, now)
                     if ok:
                         self.sessions[cid] = s
                     done.append(("start", cid))
-            if done:
+            if done or stale:
                 self._save_state()
                 if not any(e["result"].startswith("failed") for e in self.log[-len(done):]):
                     self.last_error = ""
@@ -323,6 +334,8 @@ class Accounting:
     def preview(self):
         """The packets the next pass would send, without sending or changing anything."""
         cfg = {**self.config(), "mode": "dry-run"}
+        with self.lock:
+            self._reload()
         out = []
         now = self.clock()
         for s in self.sessions.values():
@@ -338,6 +351,8 @@ class Accounting:
             self.log = log
 
     def status(self):
+        with self.lock:
+            self._reload()
         now = self.clock()
         return {"config": self.public(), "error": self.last_error,
                 "sessions": sorted(({**{k: v for k, v in s.items() if k not in ("counted", "stop_tries_since")},
