@@ -163,6 +163,10 @@ class SplynxClient:
     def routers(self):
         return self.get("/api/2.0/admin/networking/routers") or []
 
+    def online(self):
+        """Sessions Splynx shows as online now (PPPoE/DHCP through RADIUS, and ours)."""
+        return self.list_all("/api/2.0/admin/customers/customers-online")
+
 
 class StaticSource:
     """Billing data from memory (demo mode and tests)."""
@@ -186,6 +190,9 @@ class StaticSource:
 
     def routers(self):
         return self._r
+
+    def online(self):
+        return getattr(self, "_o", [])
 
 
 # ---- engine -----------------------------------------------------------------

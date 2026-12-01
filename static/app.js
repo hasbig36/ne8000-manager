@@ -1952,7 +1952,7 @@ async function billAcct(demo) {
   el.innerHTML = `<h3>Online status and traffic in Splynx <span class="pill ${cfg.mode === 'on' ? 'p-ok' : cfg.mode === 'dry-run' ? 'p-warn' : ''}">${esc(cfg.mode)}</span><span class="sp"></span><button class="btn sm" id="aRun">Run now</button></h3>
     <div class="help" style="margin:0 0 10px">Customers on fixed links never log in through RADIUS, so Splynx shows them Active but not Online and has no traffic for them.
     This reports each matched customer to Splynx the way a router does: <b>Start</b> when their port is up, <b>Interim-Update</b> with the bytes used, <b>Stop</b> when the port goes down or billing blocks them. Nothing is sent to the router.
-    In Splynx, add this server as a router (Networking › Routers) with accounting <b>RADIUS</b>, its IP as NAS IP and a RADIUS secret, then enter the same values here. Each customer's Splynx internet service login is used as the user name.</div>
+    In Splynx, add this server as a router (Networking › Routers) with accounting <b>RADIUS</b>, its IP as NAS IP and a RADIUS secret, then enter the same values here. Each customer's Splynx internet service login is used as the user name. Customers Splynx already shows online through PPPoE or DHCP are skipped, so nobody is counted twice.</div>
     ${a.error ? `<div class="banner">${esc(a.error)}</div>` : ''}
     <div class="grid g2"><div><div class="form">
       <label>Mode</label><div class="seg" id="aMode">${[['off', 'Off'], ['dry-run', 'Dry run'], ['on', 'On']].map(([k, l]) => `<button data-m="${k}" class="${cfg.mode === k ? 'on' : ''}">${l}</button>`).join('')}</div>

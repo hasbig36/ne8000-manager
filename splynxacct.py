@@ -133,6 +133,7 @@ class Accounting:
         self.log = st.get("log", [])
         self.last_error = ""
         self.ident = 0
+        self.ppp = (0, set())         # (when read, customer ids online in Splynx through a real login)
 
     # settings
     def config(self):
@@ -236,6 +237,21 @@ class Accounting:
         self.log.append(entry)
         return entry["result"] in ("ok", "dry run (not sent)"), pkt
 
+    def _online_elsewhere(self, now):
+        """Customers Splynx already has online through a real login (PPPoE / DHCP via RADIUS): never
+        report those too, or they would show twice and their traffic would be counted twice."""
+        if now - self.ppp[0] < 300:
+            return self.ppp[1]
+        try:
+            rows = self.engine.source().online()
+        except Exception as exc:
+            if self.ppp[0]:
+                return self.ppp[1]
+            raise RuntimeError(f"could not read Splynx online sessions: {exc}")
+        ids = {str(r.get("customer_id")) for r in rows if not str(r.get("session_id") or "").startswith("ne8k-")}
+        self.ppp = (now, ids)
+        return ids
+
     def tick(self):
         """Start, update and stop sessions so they follow the billing match and the link state."""
         cfg = self.config()
@@ -250,10 +266,15 @@ class Accounting:
             except Exception as exc:
                 self.last_error = f"could not read interfaces: {exc}"
                 return []
+            try:
+                elsewhere = self._online_elsewhere(now)
+            except Exception as exc:
+                self.last_error = str(exc)
+                return []
             want = {}
             for r in rows:
                 i = ifs.get(r.get("interface") or "")
-                if not i or not r.get("acct_login"):
+                if not i or not r.get("acct_login") or str(r["id"]) in elsewhere:
                     continue
                 up = i.get("phy") == "up" and not i.get("admin_down") and r.get("status") not in blocked
                 want[str(r["id"])] = (r, i, up)
