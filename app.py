@@ -57,6 +57,16 @@ ALLOW_DEMO = env_on("NE8000_ALLOW_DEMO", "1")
 BEHIND_PROXY = env_on("NE8000_BEHIND_PROXY")
 
 app = Flask(__name__)
+
+
+@app.url_defaults
+def _static_version(endpoint, values):
+    """Static files get ?v=<modified time>, so browsers load the new page code after a deploy instead of a cached copy."""
+    if endpoint == "static" and "filename" in values and "v" not in values:
+        try:
+            values["v"] = int(os.path.getmtime(os.path.join(app.static_folder, values["filename"])))
+        except OSError:
+            pass
 app.secret_key = auth.secret_key(DATA_DIR)
 app.config.update(SESSION_COOKIE_HTTPONLY=True, SESSION_COOKIE_SAMESITE="Lax", SESSION_COOKIE_NAME="ne8000",
                   SESSION_COOKIE_SECURE=env_on("NE8000_SECURE_COOKIES", "1" if BEHIND_PROXY else "0"),
@@ -207,6 +217,44 @@ def client_ip():
 @app.before_request
 def started():
     g.t0 = time.time()
+    r = ROUTERS.get(session.get("sid")) if session.get("sid") else None
+    if r is not None:
+        r.last_seen = g.t0      # an open page polls every few seconds; a forgotten login stops here
+
+
+IDLE_CLOSE = max(5, int(os.environ.get("NE8000_IDLE_MINUTES", "20") or 20)) * 60
+
+
+def _billing_runs(r):
+    b = getattr(r, "billing", None)
+    return bool(b and b.thread and b.thread.is_alive() and not b.stop.is_set())
+
+
+def reap_idle():
+    """Close router connections nobody has used for IDLE_CLOSE (a closed tab, a script that never disconnected), so
+    their SSH sessions do not fill the router's login slots. The connection running billing stays open unless another
+    connection to the same router can take billing over."""
+    now = time.time()
+    for sid, r in list(ROUTERS.items()):
+        if now - getattr(r, "last_seen", now) < IDLE_CLOSE:
+            continue
+        if _billing_runs(r) and not [x for x in same_router(r) if x.can_configure]:
+            continue
+        if ROUTERS.pop(sid, None) is r:
+            try:
+                close_router(r)
+                AUDIT.log("system", "router_idle_closed", host=r.host, idle_min=int((now - r.last_seen) // 60))
+            except Exception as exc:
+                print(f"idle close: {exc}", flush=True)
+
+
+def _reaper():
+    while True:
+        time.sleep(60)
+        try:
+            reap_idle()
+        except Exception as exc:
+            print(f"idle close: {exc}", flush=True)
 
 
 @app.before_request
@@ -873,6 +921,7 @@ def connect():
         r.kind = saved["kind"]
     session["sid"] = uuid.uuid4().hex
     session["router_id"] = "" if r.demo else (data.get("router_id") or "")
+    r.last_seen = time.time()
     ROUTERS[session["sid"]] = r
     r.track_id = netmap_key(r)
     VIEWCACHE.start(r)    # start filling the views now, so the dashboard opens from memory
@@ -2892,6 +2941,7 @@ if __name__ == "__main__":
         ALERTS.start()      # alerts: send problems to Telegram, email, SMS, Slack/Teams/webhook every minute
         serverinfo.start(DATA_DIR)  # server health: CPU, memory and disk use every minute
         SITEREG.start()     # sites: ping the devices, power, door and camera systems registered at each, every minute
+        threading.Thread(target=_reaper, daemon=True, name="idle-close").start()
         SITES.start()   # major sites: ping and trace to Google, YouTube, Facebook... every 5 minutes
     if env_on("NE8000_BGPQ", "1"):
         BGPQ.start()        # BGP quality: ping + path to the key destinations from each connected router, every 5 minutes

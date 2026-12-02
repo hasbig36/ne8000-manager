@@ -203,6 +203,12 @@ class BgpQuality:
             routes = P.parse_routing_table(r.run(f"display ip routing-table {ip}", read_timeout=30))
             if routes:
                 row.update(next_hop=routes[0]["next_hop"], interface=routes[0]["interface"])
+                proto = routes[0].get("protocol") or ""
+                if proto and not proto.upper().startswith(("BGP", "EBGP", "IBGP")):
+                    # a static (or other) route wins over BGP: the BGP best path is not the way traffic goes
+                    row["path"] = f"{proto.lower()} via {row['next_hop']}"
+                    row["upstream"] = names.get(row["next_hop"]) or descs.get(row["interface"], "") or row["interface"] or row["next_hop"]
+                    return row
         except Exception:
             pass
         try:
