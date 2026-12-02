@@ -2453,12 +2453,25 @@ def r_demo():
         return False
 
 
+def _with_upstreams(rows):
+    """Add the upstream the router sends each site's address to (its BGP route: SIMBANET, CMI...), read-only and cached."""
+    try:
+        ups = BGPQ.upstreams([x.get("ip") for x in rows if x.get("ip")])
+    except Exception:
+        ups = {}
+    for x in rows:
+        u = ups.get(x.get("ip"))
+        if u and u.get("short"):
+            x["upstream"] = {k: u.get(k, "") for k in ("short", "upstream", "next_hop", "interface", "path")}
+    return rows
+
+
 @app.get("/api/sites")
 def sites_report():
     """Major sites: delay, loss and path to Google, YouTube, Facebook... measured from this server through the router."""
-    if r_demo():
-        return jsonify(sitewatch.demo_report(SITES.sites()))
-    return jsonify(SITES.report())
+    out = sitewatch.demo_report(SITES.sites()) if r_demo() else SITES.report()
+    _with_upstreams(out["sites"])
+    return jsonify(out)
 
 
 @app.post("/api/sites")
@@ -2498,7 +2511,8 @@ def sites_check():
     """Check any site now (the search on the Major sites map): delay, loss and path, from this server through the router."""
     host = (request.get_json(force=True) or {}).get("host")
     try:
-        return jsonify(sitewatch.demo_lookup(host) if r_demo() else SITES.lookup(host))
+        out = sitewatch.demo_lookup(host) if r_demo() else SITES.lookup(host)
+        return jsonify(_with_upstreams([out])[0])
     except ValueError as exc:
         raise DeviceError(str(exc))
 

@@ -33,6 +33,10 @@ DEFAULT_TARGETS = [
 DEFAULT = {"targets": DEFAULT_TARGETS, "every": 300, "count": 10, "source": "", "avoid": ["CMI"],
            "loss_pct": 2, "rtt_jump_ms": 20}
 KEEP = 7 * 86400
+# names for upstreams whose BGP peer has no description
+KNOWN_AS = {"58453": "CMI", "37027": "SIMBANET", "37662": "WIOCC", "15399": "Liquid", "30844": "Liquid", "36866": "Jamii",
+            "33771": "Safaricom", "36914": "KENET", "6939": "Hurricane Electric", "3356": "Lumen", "1299": "Arelion",
+            "174": "Cogent", "2914": "NTT", "6453": "Tata", "6762": "Sparkle", "5511": "Orange"}
 FIELDS = ["t", "loss", "avg", "max", "upstream", "path", "next_hop", "interface", "ip"]
 
 
@@ -93,6 +97,7 @@ class BgpQuality:
         self.hist = d.get("hist", {})   # device key -> target name -> [row, ...]
         self.last_run = d.get("last_run", {})
         self.errors = {}
+        self._up, self._up_busy = {}, False    # Major sites map: ip -> how the router reaches it
         self.stop = threading.Event()
         self.thread = None
 
@@ -187,6 +192,13 @@ class BgpQuality:
             row.update(loss=ping["loss"], avg=ping["avg"], max=ping["max"])
         except Exception as exc:
             row["error"] = f"ping: {exc}"
+        row.update(self.route_of(r, ip, names, descs))
+        return row
+
+    @staticmethod
+    def route_of(r, ip, names, descs):
+        """How the router sends traffic to ip: next hop, interface, AS path and the upstream's name."""
+        row = {"next_hop": "", "interface": "", "path": ""}
         try:
             routes = P.parse_routing_table(r.run(f"display ip routing-table {ip}", read_timeout=30))
             if routes:
@@ -199,9 +211,42 @@ class BgpQuality:
             peer = b["peer"] or row["next_hop"]
         except Exception:
             peer = row["next_hop"]
-        row["upstream"] = names.get(peer) or names.get(row["next_hop"]) or descs.get(row["interface"], "") or \
-            (f"AS{row['path'].split()[0]}" if row["path"] else "") or row["interface"] or peer
+        # name the upstream from the BGP peer's description; without one, from the neighbour AS in the path
+        # (an interface description can name another network sharing the port, e.g. an IXP on the same link)
+        first_as = row["path"].split()[0] if row["path"] else ""
+        row["upstream"] = names.get(peer) or names.get(row["next_hop"]) or \
+            (f"{KNOWN_AS[first_as]} (AS{first_as})" if first_as in KNOWN_AS else f"AS{first_as}" if first_as else "") or \
+            descs.get(row["interface"], "") or row["interface"] or peer
         return row
+
+    def upstreams(self, ips, ttl=900):
+        """{ip: route} for the Major sites map, from a cache; addresses not known yet (or older than ttl) are
+        looked up on the router in the background, one at a time, read-only."""
+        now = self.clock()
+        cache = self._up
+        want = [ip for ip in dict.fromkeys(ips) if ip and (ip not in cache or now - cache[ip]["t"] > ttl)]
+        if want and not self._up_busy:
+            self._up_busy = True
+            threading.Thread(target=self._fill_upstreams, args=(want,), daemon=True, name="bgpq-up").start()
+        return {ip: cache[ip] for ip in ips if ip in cache}
+
+    def _fill_upstreams(self, ips):
+        try:
+            rs = self.routers()
+            if not rs:
+                return
+            r = next((r for _, r in rs if not getattr(r, "demo", False)), rs[0][1])
+            names, descs = self._names(r)
+            for ip in ips:
+                row = self.route_of(r, ip, names, descs)
+                local = re.match(r"(?i)(NULL|InLoop|LoopBack)", row["interface"] or "")   # blackholed or the router itself
+                row["short"] = "" if local else re.sub(r"\s*\(AS\d+\)$", "", row["upstream"] or "")
+                row["t"] = self.clock()
+                self._up[ip] = row
+        except Exception as exc:
+            print(f"bgp quality: upstream lookup: {exc}", flush=True)
+        finally:
+            self._up_busy = False
 
     def run_device(self, key, r):
         names, descs = self._names(r)

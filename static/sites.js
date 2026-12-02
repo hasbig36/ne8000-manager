@@ -62,6 +62,19 @@ function swUpstream(hops) {
   }
   return '';
 }
+// the upstream the router sends a site's address to, from its BGP route (looked up on the router); else from the trace
+function swUp(s) {
+  const u = s.upstream; if (u && u.short) return u.short;
+  return swUpstream(s.hops).replace(/ \(.*$/, '');
+}
+function swUpLong(s) {
+  const u = s.upstream; if (!u || !u.upstream) return swUpstream(s.hops);
+  return `${u.upstream}${u.next_hop ? ` (next hop ${u.next_hop}${u.interface ? ', ' + u.interface : ''})` : ''}`;
+}
+// one colour per upstream, the same everywhere
+const SW_UPCOL = { SIMBANET: '#34d399', CMI: '#fb923c', UNWIRED: '#60a5fa', KIXP: '#facc15', LIQUID: '#c084fc', WIOCC: '#f472b6' };
+const swUpColor = n => { const k = Object.keys(SW_UPCOL).find(k => String(n || '').toUpperCase().includes(k)); if (k) return SW_UPCOL[k];
+  let h = 0; for (const c of String(n || '')) h = (h * 31 + c.charCodeAt(0)) >>> 0; return ['#a3e635', '#22d3ee', '#e879f9', '#fda4af'][h % 4]; };
 // the KIXP session (a peer described as KIXP): 'up', 'down', 'none', or null when BGP is not known yet
 function swKixp() {
   const b = NM.bgpView; if (!b) return null;
@@ -70,8 +83,8 @@ function swKixp() {
 }
 // what is wrong with a site, and what to do about it (the same shape as the map's other warnings)
 function swIssues(s) {
-  const out = [], ms = swMs(s.avg), up = swUpstream(s.hops), w = swWhere(s.avg), kx = swKixp();
-  const via = up ? ` through ${up}` : '', upName = up ? up.replace(/ \(.*$/, '') : 'your upstream';
+  const out = [], ms = swMs(s.avg), up = swUpLong(s), w = swWhere(s.avg), kx = swKixp();
+  const via = up ? ` through ${up}` : '', upName = swUp(s) || 'your upstream';
   const kixpTxt = kx === 'down' ? ' Your KIXP session is down at the moment, so this cannot go over KIXP now.' : kx === 'none' ? ' The router has no KIXP session.' : '';
   if (s.avg == null || s.loss === 100) {
     out.push({ severity: 'critical', title: 'No reply', detail: s.error || `${s.host} did not answer the pings.`,
@@ -120,7 +133,7 @@ function sitesDraw(host) {
     list.forEach((s, i) => { pos[s.host] = [x + c[0] * px, y + (y0 + i * 24) * px, w, p.side < 0]; });
   });
   // labels that would sit on top of each other (same side, overlapping text): push the lower one down until they clear
-  const box = s => { const [x, , , left] = pos[s.host], w = (s.name.length + 9) * 7.4 * px; return left ? [x - 12 * px - w, x + 24 * px] : [x - 24 * px, x + 12 * px + w]; };
+  const box = s => { const [x, , , left] = pos[s.host], w = (s.name.length + 9 + (swUp(s) ? swUp(s).length + 3 : 0)) * 7.4 * px; return left ? [x - 12 * px - w, x + 24 * px] : [x - 24 * px, x + 12 * px + w]; };
   for (let it = 0; it < 8; it++) {
     let moved = false; const ord = sites.slice().sort((a, b) => pos[a.host][1] - pos[b.host][1]);
     for (let i = 0; i < ord.length; i++) for (let j = i + 1; j < ord.length; j++) {
@@ -149,12 +162,13 @@ function sitesDraw(host) {
   }).join('');
   const pins = sites.map(s => { const [x, y, , left] = pos[s.host], st = swState(s), ms = s.avg != null ? Math.round(s.avg) + ' ms' : 'no reply', iss = swIssues(s);
     return `<g class="swsite ${st}${s.extra ? ' extra' : ''}${SW.sel && SW.sel !== s.host ? ' dim' : ''}" data-site="${esc(s.host)}"><circle cx="${x}" cy="${y}" r="${6 * px}"/>
-      <text x="${left ? x - 10 * px : x + 10 * px}" y="${y + 4 * px}" text-anchor="${left ? 'end' : 'start'}" style="font-size:${12 * px}px">${esc(s.name.toUpperCase())} <tspan class="ms">${esc(ms)}</tspan></text>
+      <text x="${left ? x - 10 * px : x + 10 * px}" y="${y + 4 * px}" text-anchor="${left ? 'end' : 'start'}" style="font-size:${12 * px}px">${esc(s.name.toUpperCase())} <tspan class="ms">${esc(ms)}</tspan>${swUp(s) ? `<tspan class="swup" style="fill:${swUpColor(swUp(s))}"> · ${esc(swUp(s))}</tspan>` : ''}<title>${esc(swUpLong(s) ? 'Leaves by ' + swUpLong(s) : '')}</title></text>
       ${nmBadge(iss, left ? x + 13 * px : x - 13 * px, y - 2 * px, px * 1.05)}</g>`; }).join('');
   const places = Object.entries(SW_PLACES).map(([k, p]) => { const [x, y] = swXY(p.ll);
     return `<g class="swplace${k === 'NBO' ? ' hub' : ''}"><circle cx="${x}" cy="${y}" r="${(k === 'NBO' ? 7 : 4.5) * px}"/><rect x="${x + 8 * px}" y="${y - 9 * px}" width="${(p.label.length * 7.6 + 10) * px}" height="${17 * px}" rx="${2 * px}"/>
       <text x="${x + 13 * px}" y="${y + 4 * px}" style="font-size:${12 * px}px">${p.label}</text></g>`; }).join('');
   const nIss = sites.filter(s => swState(s) !== 'ok').length;
+  const ups = [...new Set(sites.map(swUp).filter(Boolean))].sort();
   host.innerHTML = `<svg id="swSvg" viewBox="${vb()}" width="${hw}" height="${hh}" preserveAspectRatio="xMidYMid meet">
     <defs><radialGradient id="swGlow"><stop offset="0" stop-color="#9fb4ff"/><stop offset=".35" stop-color="#2d5bff" stop-opacity=".9"/><stop offset="1" stop-color="#1030ff" stop-opacity="0"/></radialGradient>
       <radialGradient id="swSea" cx="55%" cy="55%" r="65%"><stop offset="0" stop-color="#0d1524"/><stop offset="1" stop-color="#04060a"/></radialGradient></defs>
@@ -164,7 +178,7 @@ function sitesDraw(host) {
     <g class="swland">${KENYA_MAP.world.map(c => `<path d="${c.d}"><title>${esc(c.n)}</title></path>`).join('')}</g>
     <path class="swke" d="${KENYA_MAP.kenya}"><title>Kenya</title></path>
     <g class="swcables">${cable}${subs}</g>${routes}${places}${pins}</svg>
-    <div class="swlegend"><span><b style="color:#7f9bff">➤</b> going out, in each site's colour · <i class="back"></i>replies coming back</span><span><i class="ok"></i>Normal</span><span><i class="bad"></i>Needs a look</span><span><i class="down"></i>No reply</span>
+    <div class="swlegend"><span><b style="color:#7f9bff">➤</b> going out, in each site's colour · <i class="back"></i>replies coming back</span>${ups.length ? `<span>Leaves by: ${ups.map(u => `<b style="color:${swUpColor(u)}">${esc(u)}</b>`).join(' · ')}</span>` : ''}<span><i class="ok"></i>Normal</span><span><i class="bad"></i>Needs a look</span><span><i class="down"></i>No reply</span>
       <span>${nIss ? `<b class="warnc">⚠ ${nIss} site${nIss > 1 ? 's' : ''}: click for why</b>` : 'All sites normal'}</span>
       <span class="faint">Placed by delay · cables simplified · map: Natural Earth</span></div>`;
   const svg = $('#swSvg');
@@ -218,7 +232,7 @@ function swSide(force) {
   const cls = x => ({ ok: 'okc', bad: 'warnc', down: 'bad' })[swState(x)];
   if (!s) {
     const list = (SW.data && SW.data.sites) || [], bad = list.filter(x => swState(x) !== 'ok').length;
-    const row = x => `<tr data-h="${esc(x.host)}" style="cursor:pointer"><td><b><i class="swsw" style="background:${swColor(x)}"></i>${swState(x) !== 'ok' ? '<span class="warnc">⚠</span> ' : ''}${esc(x.name)}</b><div class="faint" style="font-size:11.5px">${esc(swUpstream(x.hops) || x.host)}</div></td>
+    const row = x => `<tr data-h="${esc(x.host)}" style="cursor:pointer"><td><b><i class="swsw" style="background:${swColor(x)}"></i>${swState(x) !== 'ok' ? '<span class="warnc">⚠</span> ' : ''}${esc(x.name)}</b><div class="faint" style="font-size:11.5px">${swUp(x) ? `<b style="color:${swUpColor(swUp(x))}">${esc(swUp(x))}</b> · ` : ''}${esc(x.ip || x.host)}</div></td>
         <td style="text-align:right;white-space:nowrap" class="${cls(x)}"><b>${swMs(x.avg)}</b>${x.loss ? `<div style="font-size:11.5px">${x.loss}% lost</div>` : ''}${x.normal ? `<div class="faint" style="font-size:11.5px">normally ${swMs(x.normal)}</div>` : ''}</td></tr>`;
     el.innerHTML = `<h3>Major sites</h3>${swTimeHtml()}
       <form id="swF" class="row" style="gap:6px;margin:8px 0"><input id="swQ" placeholder="Check any site, e.g. bbc.com" style="flex:1;min-width:0" autocomplete="off"><button class="btn sm primary">Check</button></form>
@@ -234,13 +248,13 @@ function swSide(force) {
     swTimeBind(); swTick();
     return;
   }
-  const w = swWhere(s.avg), up = swUpstream(s.hops), iss = swIssues(s);
+  const w = swWhere(s.avg), up = swUpLong(s), iss = swIssues(s);
   el.innerHTML = `<h3>${iss.length ? '<span class="warnc">⚠</span> ' : ''}${esc(s.name)} <span class="muted" style="font-weight:500">${esc(s.host)}</span></h3>
     ${nmWarnHtml(iss)}
     <div class="row" style="gap:18px;margin-bottom:8px"><div><div class="muted">Now</div><div class="big ${cls(s)}">${swMs(s.avg)}</div></div><div><div class="muted">Normally</div><div class="big">${swMs(s.normal)}</div></div><div><div class="muted">Lost</div><div class="big">${s.loss == null ? '-' : s.loss + '%'}</div></div></div>
     <div class="faint" style="font-size:12px;margin-bottom:6px">Checked ${swClock(s.ts)} (${esc(ago(s.ts))})${s.traced ? ` · path traced ${esc(ago(s.traced))}` : ''}${s.extra ? '' : ` · next check <b id="swCd">-</b>`}</div>
     ${s.series && s.series.length ? '<div id="swG" style="height:110px"></div>' : ''}
-    <table><tbody><tr><td>Address</td><td>${esc(s.ip || '-')}</td></tr><tr><td>Leaves by</td><td>${esc(up || 'not one of the BGP peers')}</td></tr>
+    <table><tbody><tr><td>Address</td><td>${esc(s.ip || '-')}</td></tr><tr><td>Leaves by</td><td>${swUp(s) ? `<b style="color:${swUpColor(swUp(s))}">${esc(swUpLong(s))}</b>` : 'not one of the BGP peers'}</td></tr>${s.upstream && s.upstream.path ? `<tr><td>AS path</td><td>${esc(s.upstream.path)}</td></tr>` : ''}
       <tr><td>Served from</td><td>${esc(w ? SW_WHERE_TXT[w] : '-')} <span class="faint">(by delay)</span></td></tr>${s.error ? `<tr><td>Note</td><td>${esc(s.error)}</td></tr>` : ''}</tbody></table>
     <h3 style="margin-top:10px">Path</h3>${s.hops && s.hops.length ? `<table><tbody>${s.hops.map(h => `<tr><td>${h.hop}</td><td>${esc(h.ip || '*')}</td><td style="text-align:right">${h.ms != null ? h.ms + ' ms' : ''}</td></tr>`).join('')}</tbody></table>` : '<p class="muted">No trace yet.</p>'}
     ${s.events && s.events.length ? `<h3 style="margin-top:10px">Changes</h3>${s.events.map(e => `<div class="witem ${e.kind === 'path' ? 'warn' : 'crit'}"><b>${esc(e.text)}</b> <span class="faint">${esc(ago(e.ts))}</span></div>`).join('')}` : ''}

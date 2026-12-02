@@ -328,7 +328,7 @@ def demo_report(sites):
         ev = [{"ts": now - 900, "kind": "latency", "text": f"delay up: {series[-1][1]:.0f} ms, normally {base} ms"}] if s["name"] == "Facebook" else []
         if s["name"] == "TikTok":
             ev.append({"ts": now - 5400, "kind": "path", "text": "path changed: 10.10.1.2>102.68.76.194 → 172.16.0.0>41.215.0.1"})
-        rows.append({"name": s["name"], "host": s["host"], "ip": "203.0.113.%d" % (10 + i), "ts": now, "avg": series[-1][1], "min": round(series[-1][1] * 0.9, 1),
+        rows.append({"name": s["name"], "host": s["host"], "ip": "41.90.%d.%d" % (i, 10 + i), "ts": now, "avg": series[-1][1], "min": round(series[-1][1] * 0.9, 1),
                      "loss": 0 if s["name"] != "X (Twitter)" else 20, "normal": base, "path": path_key(hops), "hops": hops, "series": series, "events": ev, "error": "", "traced": now - 40})
     return {"sites": rows, "interval": INTERVAL, "trace_every": TRACE_EVERY, "running": False, "demo": True, "now": now,
             "last_at": now - 40, "next_at": now + INTERVAL - 40, "trace_at": now - 40}
