@@ -23,6 +23,7 @@ from flask import Flask, Response, g, jsonify, render_template, request, session
 import actions
 import auth
 import backups
+import bgpquality
 import billing
 import splynxacct
 import changes
@@ -85,6 +86,29 @@ def _olt_reader(saved):
 OLTFLEET = oltfleet.OltFleet(DATA_DIR, saved_olts=lambda: [r for r in SAVED.routers if r.get("kind") == "olt" and r.get("snmp")],
                              snmp_reader=_olt_reader)
 NOTES = panel.NotesStore(DATA_DIR)
+
+
+def bgpq_key(r):
+    return "demo" if r.demo else r.host
+
+
+def _bgpq_routers():
+    """One connected router per device that has its command line open (the app's own SSH session: no extra login)."""
+    out = {}
+    for r in list(ROUTERS.values()):
+        try:
+            if r.stop.is_set() or not r.can_configure or getattr(r, "kind", "") in ("switch", "olt"):
+                continue
+        except Exception:
+            continue
+        k = bgpq_key(r)
+        if k not in out or (out[k].demo and not r.demo):
+            out[k] = r
+    return list(out.items())
+
+
+# BGP quality: ping and path (upstream, AS path) to YouTube's cache, Google, Meta... from the router, every 5 minutes
+BGPQ = bgpquality.BgpQuality(DATA_DIR, _bgpq_routers)
 BACKUPS = backups.BackupStore(DATA_DIR)
 VIEWCACHE = viewcache.ViewCache()   # router views kept in server memory, so pages open without waiting for the router
 TRACK = changes.Tracker(DATA_DIR, SAVED)   # change log: ARP, MAC, routes, protocol sessions, BGP counts, policy counters
@@ -161,7 +185,7 @@ VIEWER_POST = {"audit_view", "connect", "connect_ssh", "disconnect", "cli", "run
 ADMIN_ONLY = {"alerts_channel_add", "alerts_channel_delete", "alerts_test", "alerts_rules", "alerts_settings", "alerts_check_save", "alerts_check_delete",
               "users_list", "users_add", "users_update", "users_delete", "audit_log", "routers_add", "routers_update", "routers_delete",
               "routers_test_snmp", "adopt_discover", "adopt_scan", "adopt_build", "adopt_apply", "adopt_identify",
-              "olt_snapshot", "oltm_settings_save", "oltm_test", "splynx_acct_save"}
+              "olt_snapshot", "oltm_settings_save", "oltm_test", "splynx_acct_save", "bgpq_save"}
 
 
 def current_user():
@@ -256,7 +280,7 @@ def audit_view():
 
 
 VALUE_FILES_MAX = 512 * 1024      # settings files compared before and after a change (bigger stores are skipped)
-VALUE_SKIP = {"alerts_state.json", "billing_state.json", "audit.log", "oltm_history.json", "splynx_acct_state.json"}
+VALUE_SKIP = {"alerts_state.json", "billing_state.json", "audit.log", "oltm_history.json", "splynx_acct_state.json", "bgpq.json"}
 
 
 def _settings_snapshot():
@@ -1485,6 +1509,10 @@ def alert_sources():
                 continue
             out.append({"key": f"{rid}:{kind}:{key}", "kind": "session_down", "severity": "critical", "title": f"{kind.upper()} session down: {key}",
                         "detail": (f"state {state}" if state else "down") + (f", {info}" if info else ""), "target": key, "where": name, "since": since})
+        try:
+            out += BGPQ.problems(r.get("host"), name)
+        except Exception as exc:
+            print(f"bgp quality alerts: {exc}", flush=True)
     for st in SITEREG.sites():
         for a in SITEREG.alarms(st["id"]):
             out.append({"key": f"site:{st['id']}:{a['kind']}:{a.get('asset', '')}:{a['event'] if a.get('source') != 'ping' else 'down'}", "kind": "site",
@@ -1910,6 +1938,31 @@ def splynx_acct_run():
 @app.get("/api/splynx-acct/preview")
 def splynx_acct_preview():
     return jsonify(packets=router().billing.acct.preview())
+
+
+@app.get("/api/bgpq")
+def bgpq_get():
+    return jsonify(BGPQ.status(bgpq_key(router())))
+
+
+@app.post("/api/bgpq/config")
+def bgpq_save():
+    try:
+        cfg = BGPQ.save_config(request.get_json(force=True))
+    except ValueError as exc:
+        return jsonify(error=str(exc)), 400
+    AUDIT.log(me(), "bgpq_settings", targets=len(cfg["targets"]))
+    return jsonify(config=cfg)
+
+
+@app.post("/api/bgpq/run")
+def bgpq_run():
+    """Measure now, from this connection's router (read-only: ping and route lookups)."""
+    r = router()
+    if not r.can_configure:
+        raise DeviceError("BGP quality needs the router's command line. Sign in with your SSH login.")
+    BGPQ.run_device(bgpq_key(r), r)
+    return jsonify(BGPQ.status(bgpq_key(r)))
 
 
 @app.get("/api/billing/meta")
@@ -2826,6 +2879,8 @@ if __name__ == "__main__":
         serverinfo.start(DATA_DIR)  # server health: CPU, memory and disk use every minute
         SITEREG.start()     # sites: ping the devices, power, door and camera systems registered at each, every minute
         SITES.start()   # major sites: ping and trace to Google, YouTube, Facebook... every 5 minutes
+    if env_on("NE8000_BGPQ", "1"):
+        BGPQ.start()        # BGP quality: ping + path to the key destinations from each connected router, every 5 minutes
     if env_on("NE8000_OLTM", "1"):
         OLTFLEET.start()    # OLT management: all OLTs' ONUs every 5 minutes (SmartOLT API and saved OLTs over SNMP)
     if env_on("NE8000_CHANGES", "1"):

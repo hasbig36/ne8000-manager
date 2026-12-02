@@ -193,7 +193,7 @@ const I = {
   term: '<path d="M2 3h12v10H2zM4 6l2 2-2 2M8 10h4"/>', rtr: '<path d="M2 9h12v4H2zM5 11h.01M8 11h.01M4 9l2-5h4l2 5"/>', adopt: '<path d="M2 9h8v4H2zM12 3v6M9 6h6"/>', plan: '<path d="M2 3l4-1 4 2 4-1v11l-4 1-4-2-4 1zM6 2v11M10 4v11"/>', bill: '<path d="M3 2h10v12l-2-1-2 1-2-1-2 1-2-1zM5.5 5h5M5.5 8h5M5.5 11h3"/>',
 };
 const NAV = [
-  [null, [['dashboard', 'Dashboard', I.dash], ['health', 'Health check', I.health], ['alerts', 'Alerts', I.bell], ['sites', 'Sites', I.site], ['changes', 'Change log', I.log]]],
+  [null, [['dashboard', 'Dashboard', I.dash], ['health', 'Health check', I.health], ['bgpq', 'BGP quality', I.route], ['alerts', 'Alerts', I.bell], ['sites', 'Sites', I.site], ['changes', 'Change log', I.log]]],
   ['Network', [['interfaces', 'Interfaces', I.ifs], ['switching', 'Switching (ports, MACs, PoE)', I.vlan], ['graphs', 'Graphs', I.graph], ['netflow', 'Traffic per address', I.graph], ['vlan', 'VLAN', I.vlan], ['queues', 'Queues / QoS', I.q]]],
   ['IP', [['ipplan', 'IP plan', I.plan], ['addresses', 'Addresses', I.ip], ['routes', 'Routes', I.route], ['arp', 'ARP', I.ip], ['vpn', 'VPN instances', I.ip], ['neighbors', 'Neighbors (LLDP)', I.ip]]],
   ['Planning', [['netmap', 'Network map', I.plan], ['plans', 'Network plans', I.plan]]],
@@ -2001,6 +2001,51 @@ function billMapForm(id, name, cur) {
   m.querySelector('.actions').onclick = async e => { if (e.target.dataset.a === 'c') return closeModal(); if (e.target.dataset.a === 's') { const v = $('#mIf').value; closeModal(); await billMap(id, v); toast(v ? `Mapped to ${v}` : 'Customer excluded'); } };
 }
 async function billDemo(id, status) { await post('/api/billing/demo-status', { customer_id: id, status }); toast(status === 'blocked' ? 'Splynx (demo): customer blocked' : 'Splynx (demo): payment received, customer active'); await billSync(true, true); }
+
+/* ----- BGP quality: ping + path (upstream, AS path) to key destinations, measured from the router ----- */
+PAGES.bgpq = async c => {
+  const b = await api('/api/bgpq'), cfg = b.config, admin = !!(ME && ME.role === 'admin');
+  const avoid = (cfg.avoid || []).map(x => x.toLowerCase());
+  const bad = up => up && avoid.some(a => up.toLowerCase().includes(a));
+  const ms = v => v == null ? '<span class="faint">-</span>' : (+v).toFixed(v < 10 ? 1 : 0) + ' ms';
+  c.innerHTML = head('BGP quality', `${b.last_run ? 'measured ' + Fmt.time(b.last_run) : 'not measured yet'} · from the router, every ${Math.round(cfg.every / 60)} min`, `<button class="btn" id="qRun">Measure now</button>`) +
+    (b.error ? `<div class="banner">${esc(b.error)}</div>` : '') +
+    `<div class="card"><h3>Destinations and the upstream they use now</h3><div class="help" style="margin:0 0 8px">The router pings each destination (${cfg.count} pings) and looks up its route: the upstream is the BGP peer the best path comes from.
+      A destination going through ${esc((cfg.avoid || []).join(', ') || '-')}, moving away from its usual upstream, losing over ${cfg.loss_pct}% of pings or getting ${cfg.rtt_jump_ms} ms slower than its normal raises an alert.</div><div id="qT"></div></div>
+    <div class="grid g2"><div class="card"><h3>Round-trip time (ms)</h3><div id="qC"></div></div><div class="card"><h3>Packet loss (%)</h3><div id="qL"></div></div></div>
+    <div class="grid g2"><div class="card"><h3>Upstream changes (7 days)</h3><div id="qH"></div></div><div class="card"><h3>Settings</h3><div id="qS"></div></div></div>`;
+  table($('#qT'), [{ t: 'Destination', k: 'name', f: x => `<b>${esc(x.name)}</b><div class="faint" style="font-size:12px">${esc(x.host)}</div>` },
+    { t: 'IP', k: 'ip', cls: 'mono', f: x => esc(x.last?.ip || '') },
+    { t: 'Upstream now', k: 'up', f: x => { const u = x.last?.upstream || ''; return u ? `<span class="pill ${bad(u) ? 'p-bad' : x.usual_upstream && u !== x.usual_upstream ? 'p-warn' : 'p-ok'}">${esc(u)}</span>` + (x.usual_upstream && u !== x.usual_upstream ? `<div class="faint" style="font-size:12px">usually ${esc(x.usual_upstream)}</div>` : '') : '<span class="faint">-</span>'; } },
+    { t: 'AS path', k: 'path', cls: 'mono', f: x => esc(x.last?.path || '') },
+    { t: 'Avg', k: 'avg', num: true, f: x => ms(x.last?.avg) + (x.baseline_ms != null ? `<div class="faint" style="font-size:12px">normal ${ms(x.baseline_ms)}</div>` : '') },
+    { t: 'Worst', k: 'max', num: true, f: x => ms(x.last?.max) },
+    { t: 'Loss', k: 'loss', num: true, f: x => x.last?.loss == null ? '<span class="faint">-</span>' : `<span style="${x.last.loss >= cfg.loss_pct ? 'color:var(--bad);font-weight:600' : ''}">${(+x.last.loss).toFixed(0)}%</span>` },
+    { t: 'Next hop', k: 'nh', cls: 'mono faint', f: x => esc((x.last?.next_hop || '') + (x.last?.interface ? ' · ' + x.last.interface : '')) }],
+    b.targets.map(x => ({ ...x, up: x.last?.upstream || '', avg: x.last?.avg, max: x.last?.max, loss: x.last?.loss, ip: x.last?.ip, path: x.last?.path, nh: x.last?.next_hop })), { filter: false, empty: 'No destinations' });
+  const cols = ['--s1', '--s2', '--s3', '--s4', '--s5', '--s6', '--s7', '--s8'];
+  chart($('#qC'), { fmt: v => (+v).toFixed(0) + ' ms' }).set(b.targets.map((x, k) => ({ name: x.name, color: cols[k % cols.length], values: x.series.filter(p => p[1] != null).map(p => [p[0], p[1]]) })));
+  chart($('#qL'), { fmt: v => (+v).toFixed(0) + '%' }).set(b.targets.map((x, k) => ({ name: x.name, color: cols[k % cols.length], values: x.series.filter(p => p[2] != null).map(p => [p[0], p[2]]) })));
+  const ch = b.targets.flatMap(x => x.changes.map(y => ({ ...y, name: x.name }))).sort((a, b) => b.t - a.t);
+  table($('#qH'), [{ t: 'Time', k: 't', f: x => Fmt.time(x.t) }, { t: 'Destination', k: 'name' }, { t: 'From', k: 'from' }, { t: 'To', k: 'to', f: x => `<span class="pill ${bad(x.to) ? 'p-bad' : 'p-warn'}">${esc(x.to)}</span>` }, { t: 'AS path', k: 'path', cls: 'mono' }], ch, { filter: false, empty: 'No changes seen' });
+  $('#qS').innerHTML = `<div class="form">
+    <label>Destinations</label><textarea id="qTg" rows="7" style="font-family:var(--mono,monospace);font-size:12px">${esc(cfg.targets.map(t => `${t.name} = ${t.host}${t.fallback ? ' | ' + t.fallback : ''}`).join('\n'))}</textarea>
+    <div class="help">One per line: name = host name or IP, optionally | an IP to use when the name does not resolve.</div>
+    <label>Alert when via</label><input id="qAv" value="${esc((cfg.avoid || []).join(', '))}" placeholder="e.g. CMI">
+    <div class="help">Upstream names (from the BGP peer descriptions) that key destinations should not use.</div>
+    <label>Ping from (source)</label><input id="qSrc" value="${esc(cfg.source || '')}" placeholder="the router's address (default)">
+    <label>Every (s)</label><input id="qEv" type="number" value="${cfg.every}">
+    <label>Pings each time</label><input id="qCn" type="number" value="${cfg.count}">
+    <label>Loss alert (%)</label><input id="qLp" type="number" value="${cfg.loss_pct}">
+    <label>Slower than normal by (ms)</label><input id="qRj" type="number" value="${cfg.rtt_jump_ms}">
+    </div><div class="err" id="qErr"></div><div class="actions"><button class="btn primary" id="qSave" ${admin ? '' : 'disabled title="Admins only"'}>Save</button></div>`;
+  $('#qSave').onclick = async () => {
+    $('#qErr').textContent = '';
+    const targets = $('#qTg').value.split('\n').map(l => l.trim()).filter(Boolean).map(l => { const [n, rest] = l.includes('=') ? l.split(/=(.*)/s) : [l, l]; const [h, fb] = rest.split('|'); return { name: n.trim(), host: (h || '').trim(), fallback: (fb || '').trim() }; });
+    try { await post('/api/bgpq/config', { targets, avoid: $('#qAv').value, source: $('#qSrc').value.trim(), every: $('#qEv').value, count: $('#qCn').value, loss_pct: $('#qLp').value, rtt_jump_ms: $('#qRj').value }); toast('BGP quality settings saved'); refresh(); }
+    catch (e) { $('#qErr').textContent = e.message; } };
+  $('#qRun').onclick = async () => { $('#qRun').disabled = true; $('#qRun').textContent = 'Measuring…'; try { await post('/api/bgpq/run', {}); refresh(); } catch (e) { toast(e.message, true); $('#qRun').disabled = false; $('#qRun').textContent = 'Measure now'; } };
+};
 
 /* ----- Tools ----- */
 PAGES.traffic = async c => {

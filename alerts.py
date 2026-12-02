@@ -28,6 +28,7 @@ KINDS = {
     "link_down": ("Link / port down", "A link with a description is enabled but down."),
     "flap": ("Link flapping", "A link went down and up again, more than once in a day."),
     "session_down": ("BGP / OSPF / IS-IS / LDP session down", "A routing session is not up."),
+    "bgp_path": ("BGP path (upstream) change", "A key destination (YouTube cache, Google, Meta...) moved to another upstream, or goes via one to avoid."),
     "latency": ("High latency", "A ping target is much slower than its normal, or than its limit."),
     "loss": ("Packet loss", "A ping target is losing packets or not answering."),
     "capacity": ("Link full", "A link is congested or close to full."),

@@ -442,3 +442,6 @@ body[data-vendor=mikrotik] #saveBtn, body[data-kind=switch] #saveBtn, body[data-
 .cmdcell{display:inline-block;max-width:min(340px,28vw);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;vertical-align:middle}
 .dcw{min-width:130px;max-width:170px;white-space:normal}
 .cmdcell.cmdwrap{white-space:normal;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;min-width:120px}
+
+/* more chart series colours (BGP quality draws one line per destination); mid tones that read on light and dark */
+:root{--s4:#8b5cf6;--s5:#c99400;--s6:#e0447c;--s7:#0aa3b5;--s8:#7a8899}
